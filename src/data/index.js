@@ -117,6 +117,11 @@ export function counts(list, t) {
 }
 export const inBlock = (block) => (block ? projects.filter((p) => p.b === block) : projects);
 
+// ---- 注目エリア：これから竣工する延床の大きい順（「巡る」演出に使う）
+export const TOUR = blocks.map((b) => { const ps = projects.filter((p) => p.b === b.id && p.st !== "done"); return { id: b.id, name: b.name, n: ps.length, gfa: ps.reduce((s, p) => s + (p.gfa || 0), 0) }; })
+  .sort((a, b) => b.gfa - a.gfa).slice(0, 6);
+export const DOME = 46755;   // 東京ドームの建築面積(㎡)。「東京ドーム何個分」の換算に使う
+
 // ---- 検索
 const norm = (s) => s.toLowerCase().replace(/[\s　・（）()]/g, "");
 const INDEX = [

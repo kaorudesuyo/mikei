@@ -19,6 +19,9 @@ const state = {
   sheet: 0,            // スマホ：下のシートの段階（0＝見出しだけ / 1＝半分 / 2＝全面）
   occ: 0,              // スマホ：画面下側でシート類が地図を隠している高さ(px)。カメラの寄せ先の計算に使う
   occD: 0,             // スマホ：案件詳細のシートが隠している高さ(px)
+  peek: null,          // 一覧にマウスを載せているあいだの「下見」{ co | sys }。地図の色分けを一時的に切り替える
+  tour: null,          // 注目エリアを巡る演出 { i }
+  played: false,       // 一度でも再生したか（再生ボタンの誘いの光を止める）
   cap: null,           // 再生中の字幕 { id, y, at }（その年に竣工する最大の案件）
 };
 const subs = new Set();
@@ -34,7 +37,7 @@ export function useStore(selector) {
 }
 export function setLens(lens) {
   if (!LENSES.includes(lens)) return;
-  set({ lens, company: null, sys: null });
+  set({ lens, company: null, sys: null, peek: null });
   try { history.replaceState(null, "", "#" + lens); } catch { /* 埋め込み環境では無視 */ }
 }
 // 画面の数字に使う時刻。0.1年刻みに丸めて再描画を抑える。ただし「いま」の近くは基準日ちょうどに合わせ、現況の件数がずれないようにする

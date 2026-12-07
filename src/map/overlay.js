@@ -11,7 +11,9 @@ function stops(z, s) {
   for (let i = 1; i < s.length; i++) if (z <= s[i][0]) return lerp(s[i - 1][1], s[i][1], (z - s[i - 1][0]) / (s[i][0] - s[i - 1][0]));
   return s[s.length - 1][1];
 }
-const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+const RGB = {}; const rgb = (hex) => RGB[hex] || (RGB[hex] = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)]);
+const rgba = (c, a) => { const v = typeof c === "string" ? rgb(c) : c; return `rgba(${v[0] | 0},${v[1] | 0},${v[2] | 0},${a < 0 ? 0 : a > 1 ? 1 : a})`; };
+const WHITE = [255, 255, 255], WARM = [255, 243, 214];
 const byGfa = [...projects].sort((a, b) => (b.gfa || 0) - (a.gfa || 0));
 
 export class Overlay {
@@ -19,6 +21,7 @@ export class Overlay {
     this.map = map; this.cv = canvas; this.ctx = canvas.getContext("2d"); this.get = getState; this.geo = geo;
     this.beams = []; this.labelHits = []; this.w = 0; this.h = 0; this.wcache = new Map();
     this.rip = []; this.prevT = null;      // 竣工の瞬間の波紋（再生中のみ）
+    this.cur = new Map(); this.from = new Map(); this.sig = ""; this.trAt = -1e9; this.trFast = false;   // 見かたを替えたときの色の移り変わり
     this.reduced = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.muniLabels = geo.muni.features.map((f) => ({ n: f.properties.s, ll: f.properties.c, a: f.properties.a })).sort((a, b) => b.a - a.a);
     this.resize();
@@ -34,37 +37,56 @@ export class Overlay {
     if (w == null) { this.ctx.font = font; w = this.ctx.measureText(text).width; this.wcache.set(k, w); }
     return w;
   }
+  // 色の移り変わりや波紋が進行中か（進行中は毎フレーム描く）
+  busy(time) { return time - this.trAt < 1100 || this.rip.length > 0; }
 
-  // 案件の見た目（色・不透明度）をレンズと選択状態から決める
+  // 案件の見た目（色・不透明度）をレンズと選択状態から決める。一覧にマウスを載せたときの「下見」（peek）も同じ扱い
   look(p, st, S) {
     let color = IVORY, a = 1, ghost = st.s === "plan" || st.s === "tbd";
+    const co = S.company || (S.peek && S.peek.co), sys = S.sys || (S.peek && S.peek.sys) || null;
     if (S.lens === "time") color = st.s === "done" ? IVORY : GOLD;
     else if (S.lens === "dev" || S.lens === "con") {
-      if (S.company) { if (has(p, S.lens, S.company)) color = COLOR[S.lens][S.company] || SKY; else { color = GREY; a = 0.13; } }
+      if (co) { if (has(p, S.lens, co)) color = COLOR[S.lens][co] || SKY; else { color = GREY; a = 0.13; } }
       else { const l = lead(p, S.lens); if (!l) { color = GREY; a = 0.28; ghost = true; } else if (COLOR[S.lens][l]) color = COLOR[S.lens][l]; else { color = GREY; a = 0.5; } }
     } else if (S.lens === "cert") {
-      const c = bestCls(p, S.sys);
+      const c = bestCls(p, sys);
       if (!c) { color = GREY; a = 0.14; } else { color = GREEN; if (c === "plan") ghost = true; else if (c === "pre") a = 0.72; }
     }
     if (S.block && p.b !== S.block) a *= 0.12;
-    return { color, a, ghost };
+    return { c: rgb(color), a, ghost };
   }
 
   draw(time) {
     const { ctx, map } = this, S = this.get(), W = this.w, H = this.h;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); ctx.clearRect(0, 0, W, H);
-    if (!map.loaded || !map.style) return;
-    const z = map.getZoom(), pitch = (map.getPitch() * Math.PI) / 180;
+    if (!map.style) return;
+    const z = map.getZoom(), pitch = (map.getPitch() * Math.PI) / 180, tilted = pitch > 0.3;
     const pf = clamp(Math.sin(pitch) / Math.sin((50 * Math.PI) / 180), 0, 1.2), squash = Math.max(0.22, Math.cos(pitch));
     const hs = stops(z, [[8, 0.1], [10, 0.24], [12, 0.42], [14, 0.8], [16, 1.7]]) * pf;
     const ws = stops(z, [[8, 0.55], [10, 0.75], [12, 1.1], [14, 1.6], [16, 2.4]]);
     const pulse = this.reduced ? 0.5 : 0.5 + 0.5 * Math.sin(time / 420);
+    const gz = stops(z, [[9, 0.3], [10.5, 0.55], [12, 0.85], [13, 1]]);   // 広域では柱が密集するので、光のにじみを弱めて白飛びを防ぐ
+
+    // 見かた・選択が替わったら、いま表示している色を起点に、画面中央から外へ波のように塗り替える
+    const sig = `${S.lens}|${S.company}|${S.sys}|${S.block}|${S.peek ? S.peek.co || S.peek.sys : ""}`;
+    if (sig !== this.sig) {
+      this.trFast = this.sig.split("|").slice(0, 4).join("|") === sig.split("|").slice(0, 4).join("|");   // 下見（ホバー）は素早く
+      this.sig = sig; this.from = new Map(this.cur); this.trAt = this.reduced ? -1e9 : time;
+    }
+    const tr = time - this.trAt, cx = S.narrow ? W / 2 : (W + 386) / 2, cy = H * 0.46, spread = this.trFast ? 0 : 0.5, dur = this.trFast ? 200 : 460;
+
     const beams = [];
     for (const p of projects) {
       const q = map.project(p.ll);
       if (q.x < -60 || q.x > W + 60 || q.y < -20 || q.y > H + 400) continue;
-      const st = stateAt(p, S.t), lk = this.look(p, st, S);
-      const ds = pitch > 0.3 ? lerp(0.8, 1.12, clamp(q.y / H, 0, 1)) : 1;
+      const st = stateAt(p, S.t), to = this.look(p, st, S); let lk = to;
+      if (tr < 1100) {
+        const f = this.from.get(p.id);
+        if (f) { const k0 = clamp((tr - Math.hypot(q.x - cx, q.y - cy) * spread) / dur, 0, 1), k = 1 - Math.pow(1 - k0, 3);
+          if (k < 1) lk = { c: [lerp(f.c[0], to.c[0], k), lerp(f.c[1], to.c[1], k), lerp(f.c[2], to.c[2], k)], a: lerp(f.a, to.a, k), ghost: k > 0.5 ? to.ghost : f.ghost, flash: k0 > 0 && k0 < 1 ? Math.sin(k0 * Math.PI) : 0 }; }
+      }
+      this.cur.set(p.id, lk);
+      const ds = tilted ? lerp(0.8, 1.12, clamp(q.y / H, 0, 1)) : 1;
       const full = Math.pow(p.h || 70, 0.92) * hs * ds;
       const w = (1.6 + Math.sqrt((p.gfa || 30000) / 1e6) * 6.5) * ws * ds;
       beams.push({ p, x: q.x, y: q.y, full, w, st, lk });
@@ -77,9 +99,9 @@ export class Overlay {
 
     // 街区一括の認証（認証レンズのみ）：対象案件の足元に二重の輪
     if (S.lens === "cert") {
-      ctx.lineWidth = 1;
+      const sys = S.sys || (S.peek && S.peek.sys); ctx.lineWidth = 1;
       for (const ac of areaCerts) {
-        if (S.sys && ac.sys !== S.sys) continue;
+        if (sys && ac.sys !== sys) continue;
         for (const id of ac.members) {
           const q = map.project(P[id].ll); const r = 15 * ws;
           ctx.strokeStyle = rgba(GREEN, 0.5); ctx.beginPath(); ctx.ellipse(q.x, q.y, r, r * squash, 0, 0, 7); ctx.stroke();
@@ -88,60 +110,86 @@ export class Overlay {
       }
     }
 
-    // --- 光のにじみ（加算合成）
+    // --- 光：足元の明かりと、柱のにじみ（加算合成）
     ctx.globalCompositeOperation = "lighter"; ctx.lineCap = "round";
     for (const b of beams) {
       const { lk, st } = b; if (lk.a < 0.2) continue;
       const hgt = st.s === "done" ? b.full : st.s === "wip" ? b.full * st.k : 0;
-      if (hgt < 0.5 && lk.ghost) continue;
+      if (hgt < 0.5) continue;
+      const boost = (1 + (lk.flash || 0) * 1.4 + (S.hover === b.p.id || S.sel === b.p.id ? 0.8 : 0)) * gz, rx = b.w * 2.4 + 5;
+      if (!lk.ghost) {   // 地面に落ちる明かり
+        ctx.fillStyle = rgba(lk.c, 0.07 * lk.a * boost); ctx.beginPath(); ctx.ellipse(b.x, b.y, rx * 1.7, Math.max(1.5, rx * 1.7 * squash), 0, 0, 7); ctx.fill();
+        ctx.fillStyle = rgba(lk.c, 0.1 * lk.a * boost); ctx.beginPath(); ctx.ellipse(b.x, b.y, rx, Math.max(1.2, rx * squash), 0, 0, 7); ctx.fill();
+      }
+      if (b.full < 1.5) continue;
       const g = ctx.createLinearGradient(0, b.y, 0, b.y - Math.max(hgt, 6));
-      g.addColorStop(0, rgba(lk.color, 0.2 * lk.a)); g.addColorStop(1, rgba(lk.color, 0.02));
+      g.addColorStop(0, rgba(lk.c, 0.2 * lk.a * boost)); g.addColorStop(1, rgba(lk.c, 0.03 * boost));
       ctx.strokeStyle = g; ctx.lineWidth = b.w * 2.6 + 3;
       ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - Math.max(hgt, 2)); ctx.stroke();
+      if (st.s === "done" && !lk.ghost && b.w > 2.2) {   // 頂部のきらめき
+        ctx.fillStyle = rgba(lk.c, 0.16 * lk.a * boost); ctx.beginPath(); ctx.arc(b.x, b.y - hgt, b.w * 1.5 + 2, 0, 7); ctx.fill();
+      }
     }
     ctx.globalCompositeOperation = "source-over";
 
     // --- 柱の本体
     for (const b of beams) {
       const { lk, st, p } = b, sel = S.sel === p.id, hov = S.hover === p.id;
-      const a = sel || hov ? Math.max(lk.a, 0.95) : lk.a;
+      const far = tilted ? lerp(0.78, 1, clamp(b.y / (H * 0.6), 0, 1)) : 1;          // 奥の柱はわずかに淡く（空気遠近）
+      const a = (sel || hov ? Math.max(lk.a, 0.95) : lk.a * far), col = lk.c;
       const rx = b.w * 1.5 + 2, ry = Math.max(1.1, rx * squash);
       const solid = st.s === "done" ? b.full : st.s === "wip" ? b.full * st.k : 0;
       // 足元
       ctx.lineWidth = 1;
-      if (st.s === "tbd") { ctx.setLineDash([1.5, 2.5]); ctx.strokeStyle = rgba(lk.color, 0.55 * a); ctx.beginPath(); ctx.ellipse(b.x, b.y, rx + 1.5, ry + 0.8, 0, 0, 7); ctx.stroke(); ctx.setLineDash([]); }
-      else if (solid > 0 && !lk.ghost) { ctx.fillStyle = rgba(lk.color, 0.3 * a); ctx.beginPath(); ctx.ellipse(b.x, b.y, rx, ry, 0, 0, 7); ctx.fill(); }
-      else { ctx.strokeStyle = rgba(lk.color, 0.6 * a); ctx.beginPath(); ctx.ellipse(b.x, b.y, rx, ry, 0, 0, 7); ctx.stroke(); }
+      if (st.s === "tbd") { ctx.setLineDash([1.5, 2.5]); ctx.strokeStyle = rgba(col, 0.55 * a); ctx.beginPath(); ctx.ellipse(b.x, b.y, rx + 1.5, ry + 0.8, 0, 0, 7); ctx.stroke(); ctx.setLineDash([]); }
+      else if (solid > 0 && !lk.ghost) { ctx.fillStyle = rgba(col, 0.3 * a); ctx.beginPath(); ctx.ellipse(b.x, b.y, rx, ry, 0, 0, 7); ctx.fill(); }
+      else { ctx.strokeStyle = rgba(col, 0.6 * a); ctx.beginPath(); ctx.ellipse(b.x, b.y, rx, ry, 0, 0, 7); ctx.stroke(); }
       if (b.full < 1.5) { // 真上から見たとき：点で示す
-        if (st.s !== "tbd") { ctx.fillStyle = rgba(lk.color, (lk.ghost && solid === 0 ? 0.35 : 0.95) * a); ctx.beginPath(); ctx.arc(b.x, b.y, Math.max(1.6, b.w * 0.7), 0, 7); ctx.fill(); }
+        if (st.s !== "tbd") { ctx.fillStyle = rgba(col, (lk.ghost && solid === 0 ? 0.35 : 0.95) * a); ctx.beginPath(); ctx.arc(b.x, b.y, Math.max(1.6, b.w * 0.7) + (st.s === "wip" ? pulse * 0.8 : 0), 0, 7); ctx.fill(); }
+        if (sel || hov) { ctx.strokeStyle = rgba(col, 0.9); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(b.x, b.y, rx + 5 + (sel ? pulse * 2 : 0), 0, 7); ctx.stroke(); }
         continue;
       }
       // 未着工・未定の高さ（計画上の姿）を破線で
       if (st.s !== "done" && st.s !== "tbd") {
         ctx.setLineDash([2, 3]); ctx.lineCap = "butt"; ctx.lineWidth = Math.max(1, b.w * 0.45);
-        ctx.strokeStyle = rgba(lk.color, (st.s === "wip" ? 0.34 : 0.5) * a);
+        ctx.strokeStyle = rgba(col, (st.s === "wip" ? 0.34 : 0.5) * a);
         ctx.beginPath(); ctx.moveTo(b.x, b.y - solid); ctx.lineTo(b.x, b.y - b.full); ctx.stroke(); ctx.setLineDash([]);
-        ctx.fillStyle = rgba(lk.color, 0.55 * a); ctx.fillRect(b.x - b.w * 0.5 - 1, b.y - b.full - 0.5, b.w + 2, 1);
+        ctx.fillStyle = rgba(col, 0.55 * a); ctx.fillRect(b.x - b.w * 0.5 - 1, b.y - b.full - 0.5, b.w + 2, 1);
       }
-      if (st.s === "tbd") { ctx.setLineDash([1, 3]); ctx.lineWidth = 1; ctx.strokeStyle = rgba(lk.color, 0.4 * a); ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - b.full * 0.55); ctx.stroke(); ctx.setLineDash([]); }
+      if (st.s === "tbd") { ctx.setLineDash([1, 3]); ctx.lineWidth = 1; ctx.strokeStyle = rgba(col, 0.4 * a); ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - b.full * 0.55); ctx.stroke(); ctx.setLineDash([]); }
       if (solid > 0) {
         const hollow = lk.ghost; // 例：認証が「取得予定」の竣工済ビルは輪郭だけ
         ctx.lineCap = "butt"; ctx.lineWidth = b.w;
         const g = ctx.createLinearGradient(0, b.y, 0, b.y - solid);
-        g.addColorStop(0, rgba(lk.color, (hollow ? 0.3 : 0.62) * a)); g.addColorStop(1, rgba(lk.color, (hollow ? 0.45 : 1) * a));
+        g.addColorStop(0, rgba(col, (hollow ? 0.3 : 0.58) * a)); g.addColorStop(1, rgba(col, (hollow ? 0.45 : 1) * a));
         ctx.strokeStyle = g; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - solid); ctx.stroke();
-        if (st.s === "wip") { // 建設の先端：ゆっくり明滅
-          ctx.fillStyle = rgba("#FFF3D6", (0.55 + 0.45 * pulse) * a); ctx.beginPath(); ctx.arc(b.x, b.y - solid, Math.max(1.6, b.w * 0.6) + pulse * 1.2, 0, 7); ctx.fill();
-        } else { ctx.fillStyle = rgba("#FFFFFF", 0.9 * a); ctx.fillRect(b.x - b.w / 2, b.y - solid - 0.8, b.w, 1.6); }
+        if (!hollow && b.w > 2.4) {   // 芯の光：管の中を光が通っているように見せる
+          const gi = ctx.createLinearGradient(0, b.y, 0, b.y - solid); gi.addColorStop(0, rgba(WHITE, 0)); gi.addColorStop(0.35, rgba(WHITE, 0.3 * a)); gi.addColorStop(1, rgba(WHITE, 0.62 * a));
+          ctx.strokeStyle = gi; ctx.lineWidth = Math.max(0.8, b.w * 0.26); ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - solid); ctx.stroke();
+        }
+        if (st.s === "wip") {
+          if (!this.reduced && solid > 10) {   // 工事中：光の粒が下から上へ昇る
+            ctx.setLineDash([2.5, 11]); ctx.lineDashOffset = time / 46; ctx.lineWidth = Math.max(1, b.w * 0.5); ctx.strokeStyle = rgba(WARM, 0.7 * a);
+            ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x, b.y - solid); ctx.stroke(); ctx.setLineDash([]); ctx.lineDashOffset = 0;
+          }
+          const tip = Math.max(1.6, b.w * 0.6);   // 建設の先端：明滅と、広がる輪
+          ctx.fillStyle = rgba(WARM, (0.6 + 0.4 * pulse) * a); ctx.beginPath(); ctx.arc(b.x, b.y - solid, tip + pulse * 1.2, 0, 7); ctx.fill();
+          if (!this.reduced && a > 0.5) { const k = ((time + (p.t0 || 0) * 977) % 1900) / 1900; ctx.strokeStyle = rgba(col, (1 - k) * 0.55 * a); ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(b.x, b.y - solid, tip + 2 + k * 9, Math.max(1, (tip + 2 + k * 9) * squash), 0, 0, 7); ctx.stroke(); }
+        } else { ctx.fillStyle = rgba(WHITE, 0.92 * a); ctx.fillRect(b.x - b.w / 2 - 0.5, b.y - solid - 0.8, b.w + 1, 1.6); }
       }
-      if (sel) { ctx.strokeStyle = rgba(lk.color, 0.9); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.ellipse(b.x, b.y, rx + 6 + pulse * 2, (rx + 6 + pulse * 2) * squash, 0, 0, 7); ctx.stroke(); }
+      if (hov && !sel) { ctx.strokeStyle = rgba(col, 0.85); ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(b.x, b.y, rx + 5, (rx + 5) * squash, 0, 0, 7); ctx.stroke(); }
+      if (sel) {   // 選択中：足元の二重の輪と、柱を昇る光点
+        const r1 = rx + 6 + pulse * 2; ctx.strokeStyle = rgba(col, 0.95); ctx.lineWidth = 1.3; ctx.beginPath(); ctx.ellipse(b.x, b.y, r1, r1 * squash, 0, 0, 7); ctx.stroke();
+        if (!this.reduced) { const k = (time % 1700) / 1700, r2 = rx + 6 + k * 22; ctx.strokeStyle = rgba(col, (1 - k) * 0.6); ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(b.x, b.y, r2, r2 * squash, 0, 0, 7); ctx.stroke();
+          if (b.full > 14) { const u = (time % 1500) / 1500; ctx.fillStyle = rgba(WHITE, Math.sin(u * Math.PI) * 0.95); ctx.beginPath(); ctx.arc(b.x, b.y - b.full * u, Math.max(1.4, b.w * 0.42), 0, 7); ctx.fill(); } }
+      }
     }
     if (this.rip.length) {
       this.rip = this.rip.filter((r) => time - r.at < 1100);
       for (const r of this.rip) {
         const b = beams.find((x) => x.p.id === r.id); if (!b) continue; const k = (time - r.at) / 1100, e = 1 - Math.pow(1 - k, 3), rr = 4 + e * 24 * ws;
-        ctx.strokeStyle = rgba("#FFFFFF", (1 - k) * 0.85); ctx.lineWidth = 1.4; ctx.beginPath(); ctx.ellipse(b.x, b.y - b.full, rr, Math.max(1.5, rr * squash), 0, 0, 7); ctx.stroke();
-        ctx.fillStyle = rgba("#FFFFFF", (1 - k) * 0.95); ctx.beginPath(); ctx.arc(b.x, b.y - b.full, 1.5 + (1 - k) * 3.5, 0, 7); ctx.fill();
+        ctx.strokeStyle = rgba(WHITE, (1 - k) * 0.85); ctx.lineWidth = 1.4; ctx.beginPath(); ctx.ellipse(b.x, b.y - b.full, rr, Math.max(1.5, rr * squash), 0, 0, 7); ctx.stroke();
+        ctx.fillStyle = rgba(WHITE, (1 - k) * 0.95); ctx.beginPath(); ctx.arc(b.x, b.y - b.full, 1.5 + (1 - k) * 3.5, 0, 7); ctx.fill();
       }
     }
     this.labels(S, z, squash);
@@ -187,7 +235,7 @@ export class Overlay {
         const b = this.beams.find((x) => x.p === p); if (!b || b.lk.a < 0.3) continue;
         const w = this.tw(p.sn, font), x = b.x + b.w / 2 + 6, y = b.y - Math.max(b.full * (b.st.s === "wip" ? b.st.k : b.st.s === "done" ? 1 : 0.5), 4);
         if (x < 0 || x + w > W || y < 60 || y > H - 20 || !free(x, y - 7, w, 14)) continue;
-        text(p.sn, x, y, font, rgba(b.lk.color === GREY ? "#CFCDC6" : "#F0EEE9", 0.92)); put(x, y - 7, w, 14); n++;
+        text(p.sn, x, y, font, rgba(b.lk.a < 0.6 ? "#CFCDC6" : "#F0EEE9", 0.92)); put(x, y - 7, w, 14); n++;
       }
     }
     // 駅名

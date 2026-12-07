@@ -10,7 +10,7 @@ import { projects, P, B, popIndex, has, bestCls, NOW, T_MIN } from "../data/inde
 setWorkerUrl(workerUrl); // ワーカーも同一オリジンのファイルから読む（blob: を使わないので CSP を厳格に保てる）
 
 const HOME = { center: [139.76, 35.655], pitch: 54, bearing: -12 };
-const HOME_M = { center: [139.752, 35.668], pitch: 60, bearing: -18 };        // スマホ：縦長の画面で奥行きが出るよう、やや深く傾ける
+const HOME_M = { center: [139.752, 35.668], pitch: 53, bearing: -18 };        // スマホ：縦長の画面で奥行きが出るよう、やや深く傾ける
 const isNarrow = () => get().narrow;
 const homeZoom = () => (isNarrow() ? 9.35 : 10.05);
 const TOP_M = 64;                                                              // スマホ上部のバーの高さ（概算）
@@ -26,11 +26,11 @@ function style(geo) {
   return {
     version: 8,
     // 傾けたときの遠景：地平線に向かって霞ませ、奥行きを出す
-    sky: { "sky-color": "#05060A", "horizon-color": "#1A2032", "fog-color": "#0B0D14", "sky-horizon-blend": 0.9, "horizon-fog-blend": 0.8, "fog-ground-blend": 0.55, "atmosphere-blend": 0 },
+    sky: { "sky-color": "#05060A", "horizon-color": "#242C46", "fog-color": "#0D1018", "sky-horizon-blend": 0.9, "horizon-fog-blend": 0.8, "fog-ground-blend": 0.55, "atmosphere-blend": 0 },
     sources: { ctx: src(geo.ctx), muni: src(geo.muni), rs: src(line(geo.rail.s)), rj: src(line(geo.rail.j)), rp: src(line(geo.rail.p)), rm: src(line(geo.rail.m)) },
     layers: [
       { id: "sea", type: "background", paint: { "background-color": "#04060A" } },
-      { id: "ctx", type: "fill", source: "ctx", paint: { "fill-color": "#0C0D11", "fill-antialias": false } },
+      { id: "ctx", type: "fill", source: "ctx", paint: { "fill-color": "#101218", "fill-antialias": false } },
       { id: "land", type: "fill", source: "muni", paint: { "fill-color": "#17181F", "fill-antialias": false } },
       // 人口：2020年=100 の指数。減少は寒色、増加は暖色。推計を収録した市区だけ色が付く
       { id: "pop", type: "fill", source: "muni", filter: ["has", "u"],
@@ -74,10 +74,10 @@ export default function MapStage({ onReady }) {
         frame++; const S = get();
         if (!document.hidden) {
           if (Math.abs(S.t - lastPop) > 0.08 && map.isStyleLoaded()) paintPop(S.t);
-          const now = `${S.t}|${S.lens}|${S.block}|${S.company}|${S.sys}|${S.sel}|${S.hover}|${ov.rip.length}`;
-          if (S.playing && !reduce && !map.isMoving() && !touching) map.setBearing(map.getBearing() + Math.min(64, time - prevTime) * 0.0011);
+          const now = `${S.t}|${S.lens}|${S.block}|${S.company}|${S.sys}|${S.sel}|${S.hover}|${S.peek ? S.peek.co || S.peek.sys : ""}`;
+          if ((S.playing || S.tour) && !reduce && !map.isMoving() && !touching) map.setBearing(map.getBearing() + Math.min(64, time - prevTime) * 0.0011);
           prevTime = time;
-          if (!map.isMoving() && (now !== sig || time - last > 80)) { sig = now; last = time; draw(time); }
+          if (!map.isMoving() && (now !== sig || ov.busy(time) || S.sel || time - last > 66)) { sig = now; last = time; draw(time); }
         }
         raf = requestAnimationFrame(loop);
       };
@@ -98,6 +98,7 @@ export default function MapStage({ onReady }) {
       });
 
       map.on("dragstart", (e) => { const S = get(); if (e.originalEvent && S.narrow && S.sheet === 1 && !S.sel) set({ sheet: 0 }); });
+      map.on("zoomstart", (e) => { if (e.originalEvent && get().tour) set({ tour: null }); });
 
       // ---- カメラ
       // 画面の空いている側（パネルの外）に対象が来るよう、中心をずらして寄せる。パディングは地図に残さない
@@ -108,7 +109,7 @@ export default function MapStage({ onReady }) {
         if (!list.length) return; const b = new LngLatBounds(); list.forEach((p) => b.extend(p.ll));
         const cam = map.cameraForBounds(b, { padding: pad(get()), maxZoom, bearing: map.getBearing() });
         if (!cam || cam.zoom < homeZoom() - 0.1) return home(1300);     // 首都圏全体に散らばる対象は、全域の構図のまま見せる
-        map.easeTo({ center: cam.center, zoom: Math.min(cam.zoom - 0.3, maxZoom), pitch: isNarrow() ? 58 : 55, bearing: map.getBearing(), duration: 1400, essential: true });
+        map.easeTo({ center: cam.center, zoom: Math.min(cam.zoom - 0.3, maxZoom), pitch: isNarrow() ? 54 : 55, bearing: map.getBearing(), duration: 1400, essential: true });
       };
       const api = { home: () => { set({ block: null, company: null, sys: null, sel: null }); home(); }, zoom: (d) => map.easeTo({ zoom: map.getZoom() + d, duration: 300 }),
         north: () => map.easeTo({ bearing: map.getPitch() < 10 ? hview().bearing : 0, pitch: map.getPitch() < 10 ? hview().pitch : 0, duration: 800 }) };

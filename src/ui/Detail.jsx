@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useSheet } from "./touch.js";
 import { set, setLens, useStore, tQ } from "../store.js";
-import { P, B, sources, stateAt, ST_LABEL, certsOf, SYS, CLS, COLOR, fmt, man, safeHref } from "../data/index.js";
+import { P, B, sources, stateAt, ST_LABEL, certsOf, SYS, CLS, COLOR, fmt, man, safeHref, NOW, DOME, clamp } from "../data/index.js";
+import { Num } from "./Panels.jsx";
 import { Icon, I } from "./Chrome.jsx";
 
 const TIER = { A: "事業者・行政の一次資料で確認", B: "専門メディア・専門データベースに基づく", C: "構想段階で流動的、または情報が古い" };
@@ -28,12 +29,16 @@ export default function Detail() {
         <button className="crumb" onClick={() => set({ block: p.b, sel: null })}>{b.pref}・{p.city}｜{b.short}</button>
         <h2>{p.n}</h2>
         <p className="status"><i className={"dot " + p.st} />{ST_LABEL[p.st]}<span>{p.stage}</span>{p.st !== st.s && <span className="at">表示中の時点では「{ST_LABEL[st.s]}」</span>}</p>
+        {p.t0 != null && p.t1 != null && /\d{4}/.test(p.s || "") && (
+          <div className="prog" aria-hidden="true"><span>着工</span><div className="line"><i style={{ width: clamp((tq - p.t0) / (p.t1 - p.t0), 0, 1) * 100 + "%" }} />{NOW > p.t0 && NOW < p.t1 && <u style={{ left: ((NOW - p.t0) / (p.t1 - p.t0)) * 100 + "%" }}>今</u>}</div><span>竣工</span></div>
+        )}
         <p className="ft">{p.ft}</p>
         <div className="stats">
-          <Stat k="延床面積" v={p.gfa ? man(p.gfa) : "—"} u="㎡" sub={p.gfa ? fmt(p.gfa) + "㎡" : "公表を確認できず"} />
-          <Stat k="最高高さ" v={p.h ? fmt(p.h) : "—"} u="m" />
-          <Stat k="住宅" v={p.units ? fmt(p.units) : "—"} u="戸" />
+          <Stat k="延床面積" v={p.gfa ? <Num v={p.gfa} f={man} from0 /> : "—"} u="㎡" sub={p.gfa ? fmt(p.gfa) + "㎡" : "公表を確認できず"} />
+          <Stat k="最高高さ" v={p.h ? <Num v={p.h} from0 /> : "—"} u="m" />
+          <Stat k="住宅" v={p.units ? <Num v={p.units} from0 /> : "—"} u="戸" />
         </div>
+        {p.gfa >= DOME && <p className="note">延床面積は、東京ドーム（建築面積 約4.7万㎡）のおよそ {(p.gfa / DOME).toFixed(p.gfa / DOME < 10 ? 1 : 0)} 個分。</p>}
         {p.gs && p.gs !== "案件全体" && <p className="note">延床面積の範囲：{p.gs}</p>}
         <dl>
           <dt>竣工</dt><dd>{p.yl}{p.yc && p.st !== "done" && <span className="tag">{p.yc}</span>}</dd>

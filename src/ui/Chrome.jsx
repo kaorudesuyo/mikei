@@ -1,7 +1,7 @@
 // 画面の枠まわり：ロゴ・レンズ切替・検索・時間の操作（PC＝タイムライン／スマホ＝ダイヤル）・字幕・起動演出・このアプリについて
 import { useEffect, useMemo, useRef, useState } from "react";
 import { get, set, setLens, subscribe, useStore, tQ } from "../store.js";
-import { NOW, T_MIN, T_MAX, ASOF, YEARS, P, RANK, yearly, counts, inBlock, search, projects, blocks, clamp } from "../data/index.js";
+import { NOW, T_MIN, T_MAX, ASOF, YEARS, P, RANK, TOUR, yearly, counts, inBlock, search, projects, blocks, clamp, man } from "../data/index.js";
 import { haptic } from "./touch.js";
 
 export const LENS = [
@@ -38,7 +38,7 @@ export function glideTo(to, dur = 520) {       // 指定の年へ、すっと滑
   const f = (n) => { const k = Math.min(1, (n - s) / dur), e = 1 - Math.pow(1 - k, 3); set({ t: from + (to - from) * e }); if (k < 1) glideRaf = requestAnimationFrame(f); };
   glideRaf = requestAnimationFrame(f);
 }
-const togglePlay = () => { const S = get(); cancelAnimationFrame(glideRaf); if (S.intro) set({ intro: false }); if (!S.playing && S.t >= T_MAX - 0.05) set({ t: T_MIN }); set({ playing: !S.playing }); };
+export const togglePlay = () => { const S = get(); cancelAnimationFrame(glideRaf); if (S.intro) set({ intro: false }); if (!S.played) set({ played: true }); if (!S.playing && S.t >= T_MAX - 0.05) set({ t: T_MIN }); set({ playing: !S.playing }); };
 const phaseOf = (t) => (t < NOW - 0.3 ? "実績" : t <= NOW + 0.3 ? "現在" : "計画ベース");
 const sliderKey = (e) => {
   const d = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: -1, ArrowUp: 1, PageDown: -5, PageUp: 5 }[e.key];
@@ -64,6 +64,28 @@ export function usePlayback() {
     };
     raf = requestAnimationFrame(step); return () => cancelAnimationFrame(raf);
   }, [playing]);
+}
+// 年の数字：桁ごとに回転して替わる（オドメーター）
+export function Odo({ v }) {
+  const s = String(v);
+  return <b className="odo" aria-label={s + "年"}>{[...s].map((ch, i) => <i key={i} aria-hidden="true" style={{ transform: `translateY(${-ch * 10}%)` }}>{"0123456789".split("").map((d) => <span key={d}>{d}</span>)}</i>)}</b>;
+}
+// 注目エリアを巡る：これから大きく変わるエリアを順に訪ねる。どこかを触れば止まる
+export function startTour() { setLens("time"); set({ tour: { i: 0 }, sel: null, company: null, playing: false, sheet: 0, played: true }); }
+export function useTour() {
+  const tour = useStore((s) => s.tour);
+  useEffect(() => {
+    if (!tour) return; set({ block: TOUR[tour.i].id });
+    const next = setTimeout(() => { if (!get().tour) return; if (tour.i + 1 < TOUR.length) set({ tour: { i: tour.i + 1 } }); else set({ tour: null, block: null }); }, 6400);
+    const cancel = (e) => { if (!(e.target instanceof Element) || !e.target.closest(".tourc")) set({ tour: null }); };
+    const key = (e) => e.key === "Escape" && set({ tour: null });
+    const arm = setTimeout(() => window.addEventListener("pointerdown", cancel, true), 80); window.addEventListener("keydown", key);
+    return () => { clearTimeout(next); clearTimeout(arm); window.removeEventListener("pointerdown", cancel, true); window.removeEventListener("keydown", key); };
+  }, [tour]);
+}
+export function TourCap() {
+  const tour = useStore((s) => s.tour); if (!tour) return null; const s = TOUR[tour.i];
+  return <div className="cap tourc" key={tour.i} role="status"><b>{tour.i + 1}<small>/{TOUR.length}</small></b><span>{s.name}</span><em>これから {s.n}件・延床 {man(s.gfa)}㎡</em><u /></div>;
 }
 export function Caption() {
   const cap = useStore((s) => s.cap); if (!cap) return null; const p = P[cap.id];
@@ -138,7 +160,7 @@ function Search() {
 // ---- PC：タイムライン（全期間を一望して、つかんで動かす）
 export function Timeline() {
   const playing = useStore((s) => s.playing), block = useStore((s) => s.block), year = useStore((s) => Math.floor(s.t)), tq = useStore(tQ);
-  const track = useRef(null), thumb = useRef(null), fill = useRef(null);
+  const track = useRef(null), thumb = useRef(null), fill = useRef(null), played = useStore((s) => s.played), [tip, setTip] = useState(null);
   const list = useMemo(() => inBlock(block), [block]);
   const bars = useMemo(() => { const a = yearly(list), m = Math.max(1, ...a.map((x) => x.gfa)); return a.map((x) => ({ ...x, k: x.gfa / m })); }, [list]);
   const c = useMemo(() => counts(list, tq), [list, tq]);
@@ -150,12 +172,16 @@ export function Timeline() {
   const seek = (e) => { const r = track.current.getBoundingClientRect(); cancelAnimationFrame(glideRaf); set({ t: T_MIN + clamp((e.clientX - r.left) / r.width, 0, 1) * (T_MAX - T_MIN), playing: false, intro: false }); };
   return (
     <footer className="tl">
-      <button className="tl-play" onClick={togglePlay} aria-label={playing ? "一時停止" : "時間を進める"}><Icon d={playing ? I.pause : I.play} size={20} fill="currentColor" /></button>
-      <div className="tl-y" aria-live="off"><b>{year}</b><span className={tq > NOW + 0.3 ? "fut" : ""}>{phaseOf(tq)}</span></div>
+      <div className="tl-l">
+        <button className={"tl-play" + (played ? "" : " idle")} onClick={togglePlay} aria-label={playing ? "一時停止" : "時間を進める"} title="再生／一時停止（スペースキー）"><Icon d={playing ? I.pause : I.play} size={20} fill="currentColor" /></button>
+        <div className="tl-y" aria-live="off"><Odo v={year} /><span className={tq > NOW + 0.3 ? "fut" : ""}>{phaseOf(tq)}</span></div>
+      </div>
       <div className="tl-main">
         <div className="tl-track" ref={track} role="slider" tabIndex={0} aria-label="表示する年" aria-valuemin={T_MIN} aria-valuemax={T_MAX} aria-valuenow={year} aria-valuetext={`${year}年`}
-          onKeyDown={sliderKey} onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); seek(e); }} onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) seek(e); }}>
-          <div className="tl-bars" aria-hidden="true">{bars.slice(0, -1).map((b) => <i key={b.y} className={b.y + 0.5 > NOW ? "f" : ""} style={{ left: pos(b.y) + "%", height: Math.max(b.gfa ? 6 : 0, b.k * 100) + "%" }} title={`${b.y}年 竣工 ${b.n}件`} />)}</div>
+          onKeyDown={sliderKey} onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); seek(e); }} onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) { seek(e); return; } const r = e.currentTarget.getBoundingClientRect(), y = clamp(Math.floor(T_MIN + ((e.clientX - r.left) / r.width) * (T_MAX - T_MIN)), T_MIN, T_MAX - 1); if (!tip || tip !== y) setTip(y); }}
+          onPointerUp={(e) => e.currentTarget.releasePointerCapture(e.pointerId)} onPointerLeave={() => setTip(null)}>
+          {tip != null && bars[tip - T_MIN] && <div className="tl-tip" style={{ left: pos(tip + 0.5) + "%" }}><b>{tip}</b>{bars[tip - T_MIN].n ? `竣工 ${bars[tip - T_MIN].n}件・延床 ${man(bars[tip - T_MIN].gfa)}㎡` : "竣工なし"}</div>}
+          <div className="tl-bars" aria-hidden="true">{bars.slice(0, -1).map((b) => <i key={b.y} className={(b.y + 0.5 > NOW ? "f" : "") + (tip === b.y ? " hot" : "")} style={{ left: pos(b.y) + "%", height: Math.max(b.gfa ? 6 : 0, b.k * 100) + "%" }} />)}</div>
           <div className="tl-base"><div className="tl-fill" ref={fill} /></div>
           <div className="tl-now" style={{ left: pos(NOW) + "%" }}><span>今</span></div>
           <div className="tl-thumb" ref={thumb} />
@@ -201,7 +227,7 @@ function Dial() {
   }, []);
   return (
     <div className="dial">
-      <div className="dial-y" aria-live="off"><b>{year}</b><span className={tq > NOW + 0.3 ? "fut" : ""}>{phaseOf(tq)}</span></div>
+      <div className="dial-y" aria-live="off"><Odo v={year} /><span className={tq > NOW + 0.3 ? "fut" : ""}>{phaseOf(tq)}</span></div>
       <div className="dial-r" ref={wrap} role="slider" tabIndex={0} aria-label="表示する年" aria-valuemin={T_MIN} aria-valuemax={T_MAX} aria-valuenow={year} aria-valuetext={`${year}年`} onKeyDown={sliderKey}>
         <div className="dial-s" ref={strip} aria-hidden="true">
           {bars.slice(0, -1).map((b) => <i key={b.y} className={b.y + 0.5 > NOW ? "f" : ""} style={{ left: (b.y - T_MIN) * PX + 3 + "px", height: Math.max(b.gfa ? 4 : 0, b.k * 26) + "px" }} />)}
@@ -210,7 +236,7 @@ function Dial() {
         </div>
         <div className="dial-n" aria-hidden="true" />
       </div>
-      <button className="dial-play" onClick={() => { togglePlay(); haptic(); }} aria-label={playing ? "一時停止" : "時間を進める"}><Icon d={playing ? I.pause : I.play} size={18} fill="currentColor" /></button>
+      <button className={"dial-play" + (useStore((s) => s.played) ? "" : " idle")} onClick={() => { togglePlay(); haptic(); }} aria-label={playing ? "一時停止" : "時間を進める"}><Icon d={playing ? I.pause : I.play} size={18} fill="currentColor" /></button>
       <button className="dial-now" onClick={() => { glideTo(NOW); haptic(); }} disabled={Math.abs(tq - NOW) < 0.3} aria-label="今に戻る">今</button>
     </div>
   );
@@ -284,6 +310,7 @@ export function About({ onClose }) {
           <li>地面の色は、エリアを代表する市区の人口の増減（2020年＝100）。暖色が増加、寒色が減少です。</li>
           <li>4つの見かた（時間・施主・施工・環境認証）で、同じ地図を違う角度から読めます。</li>
           <li>地図は1本指で移動、2本指でつまんで拡大、2本指を上下に動かすと傾き、ひねると向きが変わります。</li>
+          <li>キーボード：スペースで再生／停止、1〜4で見かたの切替、/ で検索、Esc で閉じる。</li>
         </ul>
         <h3>データについて</h3>
         <ul>

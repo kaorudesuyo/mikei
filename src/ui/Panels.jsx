@@ -1,10 +1,10 @@
 // 左のパネル：レンズごとの読み解き。地図と同じ絞り込み（エリア・時点）に連動する。
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { get, set, setLens, useStore, tQ } from "../store.js";
 import { useSheet } from "./touch.js";
 import { projects, blocks, B, PREFS, T_MIN, T_MAX, NOW, YEARS, inBlock, counts, yearly, stateAt, ST_LABEL, popAt, popUnits, rank, RANK, COLOR, partners, topBlocks, has, groups,
   SYSTEMS, SYS, CLS, CLS_ORDER, certsOf, bestCls, areaCerts, fmt, man } from "../data/index.js";
-import { Icon, I, LENS } from "./Chrome.jsx";
+import { Icon, I, LENS, startTour } from "./Chrome.jsx";
 
 const useT = () => useStore(tQ);
 
@@ -30,6 +30,21 @@ function Row({ p, t, right }) {
     </button></li>
   );
 }
+// 数字がすっと変わる（値が替わるたび、今の表示から新しい値へ短く補間する）
+const REDUCED = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+export function Num({ v, f = fmt, from0 }) {
+  const [d, setD] = useState(from0 ? 0 : v), cur = useRef(from0 ? 0 : v);
+  useEffect(() => {
+    if (REDUCED || v == null || Math.abs(v - cur.current) < 1.5) { cur.current = v; setD(v); return; }
+    let raf; const from = cur.current, s = performance.now(), dur = from0 && from === 0 ? 700 : 380;
+    const step = (n) => { const k = Math.min(1, (n - s) / dur), e = 1 - Math.pow(1 - k, 3); cur.current = from + (v - from) * e; setD(cur.current); if (k < 1) raf = requestAnimationFrame(step); };
+    raf = requestAnimationFrame(step); return () => cancelAnimationFrame(raf);
+  }, [v]);
+  return f(d);
+}
+// 一覧にマウスを載せているあいだ、地図をその企業・制度の色分けに切り替えて下見させる（マウス操作のときだけ）
+const peekOn = (v) => (e) => e.pointerType === "mouse" && set({ peek: v });
+const peekOff = (e) => e.pointerType === "mouse" && set({ peek: null });
 const Bar = ({ k, color }) => <span className="bar"><i style={{ width: Math.max(2, k * 100) + "%", background: color }} /></span>;
 
 // ============ 時間
@@ -57,12 +72,12 @@ function TimePanel() {
   return (
     <>
       <div className="kpi">
-        <div><b>{c.done}</b><span><Dot s="done" />竣工済</span></div>
-        <div><b className="g">{c.wip}</b><span><Dot s="wip" />工事中</span></div>
-        <div><b className="g">{c.plan + c.tbd}</b><span><Dot s="plan" />計画</span></div>
+        <div><b><Num v={c.done} /></b><span><Dot s="done" />竣工済</span></div>
+        <div><b className="g"><Num v={c.wip} /></b><span><Dot s="wip" />工事中</span></div>
+        <div><b className="g"><Num v={c.plan + c.tbd} /></b><span><Dot s="plan" />計画</span></div>
       </div>
       <section>
-        <h3>竣工した延床面積の累計<em>{man(c.gfa)}㎡</em></h3>
+        <h3>竣工した延床面積の累計<em><Num v={c.gfa} f={man} />㎡</em></h3>
         <Spark pts={cum} t={t} area />
         <p className="axis"><span>2020</span><span>2035</span><span>2050</span></p>
         {c.units > 0 && <p className="note">うち住宅 {fmt(c.units)} 戸（戸数が公表されている案件の合計）</p>}
@@ -70,7 +85,7 @@ function TimePanel() {
       <section>
         <h3>人口の動き{b && <em>{b.unit}</em>}</h3>
         {b ? (<>
-          <p className="big">{fmt(pv)}<small>人</small><span className={pv >= base ? "up" : "down"}>{pv >= base ? "+" : ""}{((pv / base - 1) * 100).toFixed(1)}%<i>2020年比</i></span></p>
+          <p className="big"><Num v={pv} /><small>人</small><span className={pv >= base ? "up" : "down"}>{pv >= base ? "+" : ""}{((pv / base - 1) * 100).toFixed(1)}%<i>2020年比</i></span></p>
           <Spark pts={u.pts} t={t} color={u.pts[u.pts.length - 1][1] >= base ? "#D9A85A" : "#7C9BEA"} h={46} />
           <p className="note">{b.name}を代表する市区の将来推計人口。{u.pts.length < 7 && "この市区は2020年と2050年の2時点を直線で結んでいます。"}</p>
         </>) : (<>
@@ -106,7 +121,7 @@ function CompanyPanel({ kind }) {
         <h2 className="co"><i style={{ background: color }} />{company}</h2>
         {groups[company] && groups[company].length > 1 && <p className="note">{groups[company].join("・")} を合算</p>}
         <p className="insight">{share >= 30 ? `${top.name}に${share}%（${top.n}件）が集中。` : `${Object.keys(e.byBlock).length}エリアに分散。最多は${top.name}の${top.n}件。`}関与する延床は合計 {man(e.gfa)}㎡。</p>
-        <div className="kpi sm"><div><b>{c.done}</b><span><Dot s="done" />竣工済</span></div><div><b className="g">{c.wip}</b><span><Dot s="wip" />工事中</span></div><div><b className="g">{c.plan + c.tbd}</b><span><Dot s="plan" />計画</span></div></div>
+        <div className="kpi sm"><div><b><Num v={c.done} /></b><span><Dot s="done" />竣工済</span></div><div><b className="g"><Num v={c.wip} /></b><span><Dot s="wip" />工事中</span></div><div><b className="g"><Num v={c.plan + c.tbd} /></b><span><Dot s="plan" />計画</span></div></div>
         <section><h3>どのエリアに多いか</h3>
           <ul className="bars">{tb.map((x) => <li key={x.id}><button onClick={() => set({ block: x.id })}><span className="n">{x.name}</span><Bar k={x.n / top.n} color={color} /><span className="m">{x.n}件</span></button></li>)}</ul>
         </section>
@@ -127,7 +142,7 @@ function CompanyPanel({ kind }) {
         {shown.map((e, i) => {
           const tb = topBlocks(e, 2);
           return (
-            <li key={e.name}><button onClick={() => set({ company: e.name, sheet: get().narrow ? 1 : 0 })}>
+            <li key={e.name}><button onClick={() => set({ company: e.name, peek: null, sheet: get().narrow ? 1 : 0 })} onPointerEnter={peekOn({ co: e.name })} onPointerLeave={peekOff}>
               <span className="r">{i + 1}</span><i className="chip" style={{ background: COLOR[kind][e.name] || "#4A4A54" }} />
               <span className="b"><span className="n">{e.name}</span><span className="s">{block ? `延床 ${man(e.gfa)}㎡` : tb.map((x) => `${x.name} ${x.n}`).join("・")}</span></span>
               <span className="v"><Bar k={e.n / max} color={COLOR[kind][e.name] || "#6B6A66"} /><b>{e.n}</b></span>
@@ -163,11 +178,11 @@ function CertPanel() {
   }
   return (
     <>
-      <div className="kpi"><div><b className="e">{tot.got}</b><span><i className="st got" />取得済</span></div><div><b className="e">{tot.pre}</b><span><i className="st pre" />予備認証</span></div><div><b className="e">{tot.plan}</b><span><i className="st plan" />取得予定</span></div></div>
+      <div className="kpi"><div><b className="e"><Num v={tot.got} /></b><span><i className="st got" />取得済</span></div><div><b className="e"><Num v={tot.pre} /></b><span><i className="st pre" />予備認証</span></div><div><b className="e"><Num v={tot.plan} /></b><span><i className="st plan" />取得予定</span></div></div>
       <p className="note top">認証のある案件は {tot.any} 件（{list.length} 件中）。緑の柱が認証取得済、輪郭だけの柱は取得予定です。足元の二重の輪は、街区まるごとの認証。</p>
       <ol className="rank cert">
         {rows.map((r) => (
-          <li key={r.code}><button onClick={() => set({ sys: r.code, sheet: get().narrow ? 1 : 0 })}>
+          <li key={r.code}><button onClick={() => set({ sys: r.code, peek: null, sheet: get().narrow ? 1 : 0 })} onPointerEnter={peekOn({ sys: r.code })} onPointerLeave={peekOff}>
             <span className="b"><span className="n">{r.short || r.name}</span><span className="s">{r.desc}</span></span>
             <span className="v"><span className="sw"><span className="bar stack" style={{ width: Math.max(14, (r.n / max) * 100) + "%" }}>{CLS_ORDER.map((k) => r.c[k] > 0 && <i key={k} className={k} style={{ flex: r.c[k] }} />)}</span></span><b>{r.n}</b></span>
           </button></li>
@@ -203,8 +218,9 @@ export default function Panel() {
     snaps: (H) => { const k = document.querySelector(".dock"), d = k ? k.offsetHeight : 0; return [d + 56, d + Math.round(Math.min(H - d, window.innerHeight * 0.5)), H]; } });
   return (
     <aside ref={el} className={"panel" + (narrow ? " sheet" : "")} aria-label={L.label}>
+      <i className="wipe" key={lens} aria-hidden="true" />
       {narrow && <button className="grip" ref={grip} aria-expanded={sheet > 0} aria-label="パネルを引き出す／畳む" onClick={(e) => e.detail === 0 && set({ sheet: sheet ? 0 : 1 })}><i /><Peek lens={lens} open={sheet > 0} /></button>}
-      <div className="panel-h"><p className="lead">{L.lead}</p><Scope /></div>
+      <div className="panel-h"><p className="lead" key={lens}>{L.lead}</p><Scope />{lens === "time" && <button className="tourb" onClick={startTour}><Icon d={I.play} size={11} fill="currentColor" />注目エリアを巡る</button>}</div>
       <div className="panel-b" key={lens}>{lens === "time" ? <TimePanel /> : lens === "cert" ? <CertPanel /> : <CompanyPanel kind={lens} key={lens} />}</div>
     </aside>
   );

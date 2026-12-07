@@ -1,7 +1,7 @@
 {
   "name": "mikei",
   "private": true,
-  "version": "5.1.0",
+  "version": "5.2.0",
   "description": "未景 MIKEI — 首都圏 再開発を時間で読む地図",
   "type": "module",
   "scripts": {
